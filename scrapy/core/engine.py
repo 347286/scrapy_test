@@ -4,7 +4,7 @@ This is the Scrapy engine which controls the Scheduler, Downloader and Spider.
 For more information see docs/topics/architecture.rst
 
 """
-
+# 引擎是整个 Scrapy 的心脏，负责协调调度器、下载器和爬虫之间的数据流。
 from __future__ import annotations
 
 import asyncio
@@ -44,7 +44,8 @@ from scrapy.utils.deprecate import argument_is_required
 from scrapy.utils.log import failure_to_exc_info, logformatter_adapter
 from scrapy.utils.misc import build_from_crawler, load_object
 from scrapy.utils.python import global_object_name
-from scrapy.utils.reactor import CallLaterOnce
+from scrapy.utils.reactor import CallLaterOnce##
+
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Coroutine, Generator
@@ -63,34 +64,39 @@ logger = logging.getLogger(__name__)
 
 
 class _Slot:
+    # _Slot 表示一个爬虫运行槽位，用来跟踪当前爬虫的请求是否都处理完了，决定是否关闭引擎。
     def __init__(
         self,
         close_if_idle: bool,
         nextcall: CallLaterOnce[None],
         scheduler: BaseScheduler,
     ) -> None:
-        self.closing: Deferred[None] | None = None
-        self.inprogress: set[Request] = set()
-        self.close_if_idle: bool = close_if_idle
-        self.nextcall: CallLaterOnce[None] = nextcall
-        self.scheduler: BaseScheduler = scheduler
+        self.closing: Deferred[None] | None = None      # closing 是关闭信号，当所有请求处理完时会触发
+        self.inprogress: set[Request] = set()           # 正在处理中的请求集合
+        self.close_if_idle: bool = close_if_idle        # 如果空闲就自动关闭爬虫
+        self.nextcall: CallLaterOnce[None] = nextcall   # 用于调度下一批请求的回调
+        self.scheduler: BaseScheduler = scheduler       # 关联的调度器
         self.heartbeat: AsyncioLoopingCall | LoopingCall = create_looping_call(
             nextcall.schedule
-        )
+        )                                               # 心跳定时调用 nextcall，确保调度循环不会卡死
 
     def add_request(self, request: Request) -> None:
+        # 标记一个请求正在被处理
         self.inprogress.add(request)
 
     def remove_request(self, request: Request) -> None:
+        # 请求处理完毕，移出 inprogress，然后检查是否可以触发关闭
         self.inprogress.remove(request)
         self._maybe_fire_closing()
 
     async def close(self) -> None:
+        # 等待所有正在处理的请求完成，然后关闭槽位
         self.closing = Deferred()
         self._maybe_fire_closing()
         await maybe_deferred_to_future(self.closing)
 
     def _maybe_fire_closing(self) -> None:
+        # 如果已经设置了 closing 并且没有正在处理的请求了，就触发关闭回调
         if self.closing is not None and not self.inprogress:
             if self.nextcall:
                 self.nextcall.cancel()
@@ -100,7 +106,8 @@ class _Slot:
 
 
 class ExecutionEngine:
-    _SLOT_HEARTBEAT_INTERVAL: float = 5.0
+    # 引擎类，负责启动、停止爬虫，协调调度器和下载器之间的数据流动。
+    _SLOT_HEARTBEAT_INTERVAL: float = 5.0   # 心跳间隔，防止调度循环卡住
 
     def __init__(
         self,
@@ -114,21 +121,23 @@ class ExecutionEngine:
         self.signals: SignalManager = crawler.signals
         assert crawler.logformatter
         self.logformatter: LogFormatter = crawler.logformatter
-        self._slot: _Slot | None = None
-        self.spider: Spider | None = None
-        self.running: bool = False
-        self._starting: bool = False
-        self._stopping: bool = False
-        self.paused: bool = False
+        self._slot: _Slot | None = None          # 当前爬虫的槽位
+        self.spider: Spider | None = None        # 当前打开的爬虫
+        self.running: bool = False               # 是否正在运行
+        self._starting: bool = False             # 是否正在启动
+        self._stopping: bool = False             # 是否正在停止
+        self.paused: bool = False                # 是否暂停
         self._spider_closed_callback: Callable[
             [Spider], Coroutine[Any, Any, None] | Deferred[None] | None
-        ] = spider_closed_callback
+        ] = spider_closed_callback               # 爬虫关闭后的回调
         self.start_time: float | None = None
-        self._start: AsyncIterator[Any] | None = None
+        self._start: AsyncIterator[Any] | None = None  # Spider.start() 返回的异步迭代器
         self._closewait: Deferred[None] | None = None
         self._start_request_processing_awaitable: (
             asyncio.Future[None] | Deferred[None] | None
-        ) = None
+        ) = None                                  # 用来取消调度循环的句柄
+
+        # 加载下载器类并实例化
         downloader_cls: type[Downloader] = load_object(self.settings["DOWNLOADER"])
         try:
             self.scheduler_cls: type[BaseScheduler] = self._get_scheduler_class(
@@ -144,7 +153,7 @@ class ExecutionEngine:
                     f" this is deprecated and the argument will not be passed in future Scrapy versions.",
                     ScrapyDeprecationWarning,
                     stacklevel=2,
-                )
+                )               # 如果下载器的 fetch 方法需要 spider 参数，发出警告
 
             self.scraper: Scraper = Scraper(crawler)
         except Exception:
@@ -153,6 +162,7 @@ class ExecutionEngine:
             raise
 
     def _get_scheduler_class(self, settings: BaseSettings) -> type[BaseScheduler]:
+        # 从设置中加载调度器类，并检查是否实现了 BaseScheduler 接口
         scheduler_cls: type[BaseScheduler] = load_object(settings["SCHEDULER"])
         if not issubclass(scheduler_cls, BaseScheduler):
             raise TypeError(
@@ -161,6 +171,7 @@ class ExecutionEngine:
             )
         return scheduler_cls
 
+    # start 和 start_async: 启动引擎，进入运行循环
     def start(
         self, _start_request_processing: bool = True
     ) -> Deferred[None]:  # pragma: no cover
@@ -192,16 +203,18 @@ class ExecutionEngine:
         self.running = True
         self._closewait = Deferred()
         if _start_request_processing:
-            coro = self._start_request_processing()
+            coro = self._start_request_processing()     # 开始处理请求
             if is_asyncio_available():
                 # not wrapping in a Deferred here to avoid https://github.com/twisted/twisted/issues/12470
                 # (can happen when this is cancelled, e.g. in test_close_during_start_iteration())
                 self._start_request_processing_awaitable = asyncio.ensure_future(coro)
             else:
                 self._start_request_processing_awaitable = Deferred.fromCoroutine(coro)
+        # 等待关闭信号
         with contextlib.suppress(asyncio.exceptions.CancelledError):
             await maybe_deferred_to_future(self._closewait)
 
+    # stop 和 stop_async: 优雅停止引擎
     def stop(self) -> Deferred[None]:  # pragma: no cover
         warnings.warn(
             "ExecutionEngine.stop() is deprecated, use stop_async() instead",
@@ -221,6 +234,7 @@ class ExecutionEngine:
 
         self.running = self._starting = False
         self._stopping = True
+        # 取消正在进行的请求处理循环
         if self._start_request_processing_awaitable is not None:
             if (
                 not is_asyncio_available()
@@ -246,6 +260,7 @@ class ExecutionEngine:
         )
         return deferred_from_coro(self.close_async())
 
+    # close 和 close_async: 彻底关闭引擎，包括下载器和爬虫
     async def close_async(self) -> None:
         """
         Gracefully close the execution engine.
@@ -266,6 +281,7 @@ class ExecutionEngine:
     def unpause(self) -> None:
         self.paused = False
 
+    # _process_start_next: 处理 Spider.start() 产出的下一个条目（Request 或 Item）
     async def _process_start_next(self) -> None:
         """Processes the next item or request from Spider.start().
 
@@ -288,14 +304,16 @@ class ExecutionEngine:
             if not self.spider:
                 return  # spider already closed
             if isinstance(item_or_request, Request):
-                self.crawl(item_or_request)
+                self.crawl(item_or_request)             # 如果是请求，就通过 crawl 调度
             else:
+                # 如果是 Item，直接送入 Scraper 的管道处理
                 assert self._slot is not None
                 _schedule_coro(
                     self.scraper.start_itemproc_async(item_or_request, response=None)
                 )
                 self._slot.nextcall.schedule()
 
+    # _start_request_processing: 引擎的主循环，持续处理 start 产生的请求和调度器的请求
     async def _start_request_processing(self) -> None:
         """Starts consuming Spider.start() output and sending scheduled
         requests."""
@@ -308,12 +326,12 @@ class ExecutionEngine:
             self._slot.heartbeat.start(self._SLOT_HEARTBEAT_INTERVAL)
 
             while self._start and self.spider and self.running:
-                await self._process_start_next()
+                await self._process_start_next()            # 处理一个 start 条目
                 if not self.needs_backout():
                     # Give room for the outcome of self._process_start_next() to be
                     # processed before continuing with the next iteration.
                     self._slot.nextcall.schedule()
-                    await self._slot.nextcall.wait()
+                    await self._slot.nextcall.wait()        # 等待下一次调度
         except (asyncio.exceptions.CancelledError, CancelledError):
             # self.stop_async() has cancelled us, nothing to do
             return
@@ -327,6 +345,7 @@ class ExecutionEngine:
             )
             await self.stop_async()
 
+    # _start_scheduled_requests: 从调度器中逐个取出请求并交给下载器
     def _start_scheduled_requests(self) -> None:
         if self._slot is None or self._slot.closing is not None or self.paused:
             return
@@ -338,6 +357,7 @@ class ExecutionEngine:
         if self.spider_is_idle() and self._slot.close_if_idle:
             self._spider_idle()
 
+    # 检查是否应该暂停发送新请求（例如并发满了、正在关闭等）
     def needs_backout(self) -> bool:
         """Returns ``True`` if no more requests can be sent at the moment, or
         ``False`` otherwise.
@@ -357,6 +377,7 @@ class ExecutionEngine:
         assert self._slot
         self._slot.remove_request(request)
 
+    # 从调度器取下一个请求，如果取到了就发送给下载器
     def _start_scheduled_request(self) -> bool:
         assert self._slot is not None  # typing
         assert self.spider is not None  # typing
@@ -366,15 +387,16 @@ class ExecutionEngine:
             self.signals.send_catch_log(signals.scheduler_empty)
             return False
 
+        # 通过下载器发起请求，并设置一系列回调
         d: Deferred[Response | Request] = self._download(request)
-        d.addBoth(self._handle_downloader_output, request)
+        d.addBoth(self._handle_downloader_output, request)   # 处理下载结果
         d.addErrback(
             lambda f: logger.info(
                 "Error while handling downloader output",
                 exc_info=failure_to_exc_info(f),
                 extra={"spider": self.spider},
             )
-        )
+        ) # 异常处理
 
         d2: Deferred[None] = d.addBoth(partial(self._remove_request, request=request))
         d2.addErrback(
@@ -385,7 +407,7 @@ class ExecutionEngine:
             )
         )
         slot = self._slot
-        d2.addBoth(lambda _: slot.nextcall.schedule())
+        d2.addBoth(lambda _: slot.nextcall.schedule())   # 通知引擎可以继续取请求
         d2.addErrback(
             lambda f: logger.info(
                 "Error while scheduling new request",
@@ -399,6 +421,7 @@ class ExecutionEngine:
     def _handle_downloader_output(
         self, result: Request | Response | Failure, request: Request
     ) -> Generator[Deferred[Any], Any, None]:
+        # 处理下载器的返回结果：如果是 Response 就交给 Scraper 提取数据；如果是 Request 就继续 crawl
         if not isinstance(result, (Request, Response, Failure)):
             raise TypeError(
                 f"Incorrect type: expected Request, Response or Failure, got {type(result)}: {result!r}"
@@ -419,6 +442,7 @@ class ExecutionEngine:
                 extra={"spider": self.spider},
             )
 
+    # 判断爬虫是否空闲：没有正在处理的请求、下载器不忙、start 迭代已空、调度器没有待处理请求
     def spider_is_idle(self) -> bool:
         if self._slot is None:
             raise RuntimeError("Engine slot not assigned")
@@ -430,6 +454,7 @@ class ExecutionEngine:
             return False
         return not self._slot.scheduler.has_pending_requests()
 
+    # 将一个新请求注入到调度队列
     def crawl(self, request: Request) -> None:
         """Inject the request into the spider <-> downloader pipeline"""
         if self.spider is None:
@@ -437,6 +462,7 @@ class ExecutionEngine:
         self._schedule_request(request)
         self._slot.nextcall.schedule()  # type: ignore[union-attr]
 
+    # 发送 request_scheduled 信号，如果被忽略则丢弃，否则加入调度器
     def _schedule_request(self, request: Request) -> None:
         request_scheduled_result = self.signals.send_catch_log(
             signals.request_scheduled,
@@ -461,6 +487,7 @@ class ExecutionEngine:
         )
         return deferred_from_coro(self.download_async(request))
 
+    # download 和 download_async: 直接下载请求，只应用下载器中间件
     async def download_async(self, request: Request) -> Response:
         """Return a coroutine which fires with a Response as result.
 
@@ -481,6 +508,7 @@ class ExecutionEngine:
             return await self.download_async(response_or_request)
         return response_or_request
 
+    # 实际执行下载，添加请求到槽位，调用下载器，然后记录日志
     @inlineCallbacks
     def _download(
         self, request: Request
@@ -527,6 +555,7 @@ class ExecutionEngine:
         )
         return deferred_from_coro(self.open_spider_async(close_if_idle=close_if_idle))
 
+    # 打开爬虫（异步版本）
     async def open_spider_async(self, *, close_if_idle: bool = True) -> None:
         assert self.crawler.spider
         if self._slot is not None:
@@ -535,6 +564,7 @@ class ExecutionEngine:
             )
         logger.info("Spider opened", extra={"spider": self.crawler.spider})
         self.spider = self.crawler.spider
+        # 创建调度器槽位和 Start 迭代器
         nextcall = CallLaterOnce(self._start_scheduled_requests)
         scheduler = build_from_crawler(self.scheduler_cls, self.crawler)
         self._slot = _Slot(close_if_idle, nextcall, scheduler)
@@ -543,6 +573,7 @@ class ExecutionEngine:
             await maybe_deferred_to_future(d)
         await self.scraper.open_spider_async()
         assert self.crawler.stats
+        # 打开统计收集
         if argument_is_required(self.crawler.stats.open_spider, "spider"):
             warnings.warn(
                 f"The open_spider() method of {global_object_name(type(self.crawler.stats))} requires a spider argument,"
@@ -557,6 +588,7 @@ class ExecutionEngine:
             signals.spider_opened, spider=self.crawler.spider
         )
 
+    # 当爬虫空闲时调用，通过信号决定是否关闭爬虫
     def _spider_idle(self) -> None:
         """
         Called when a spider gets idle, i.e. when there are no remaining requests to download or schedule.
@@ -592,6 +624,7 @@ class ExecutionEngine:
         )
         return deferred_from_coro(self.close_spider_async(reason=reason))
 
+    # 关闭爬虫（异步版本）
     async def close_spider_async(self, *, reason: str = "cancelled") -> None:  # noqa: PLR0912
         """Close (cancel) spider and clear all its outstanding requests.
 
@@ -613,6 +646,7 @@ class ExecutionEngine:
             "Closing spider (%(reason)s)", {"reason": reason}, extra={"spider": spider}
         )
 
+        # 依次关闭槽位、下载器、Scraper、调度器
         try:
             await self._slot.close()
         except Exception:
@@ -654,6 +688,7 @@ class ExecutionEngine:
                 extra={"spider": spider},
             )
 
+        # 关闭统计
         assert self.crawler.stats
         try:
             if argument_is_required(self.crawler.stats.close_spider, "spider"):
