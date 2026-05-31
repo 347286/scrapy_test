@@ -4,9 +4,9 @@ This is the Scrapy engine which controls the Scheduler, Downloader and Spider.
 For more information see docs/topics/architecture.rst
 
 """
-# 引擎是整个 Scrapy 的心脏，负责协调调度器、下载器和爬虫之间的数据流。
-from __future__ import annotations
 
+from __future__ import annotations
+# 引擎是整个 Scrapy 的心脏，负责协调调度器、下载器和爬虫之间的数据流。
 import asyncio
 import contextlib
 import logging
@@ -370,7 +370,7 @@ class ExecutionEngine:
             or not self._slot
             or bool(self._slot.closing)
             or self.downloader.needs_backout()
-            or self.scraper.slot.needs_backout()
+            or (self.scraper.slot is not None and self.scraper.slot.needs_backout())
         )
 
     def _remove_request(self, _: Any, request: Request) -> None:
@@ -379,8 +379,13 @@ class ExecutionEngine:
 
     # 从调度器取下一个请求，如果取到了就发送给下载器
     def _start_scheduled_request(self) -> bool:
-        assert self._slot is not None  # typing
-        assert self.spider is not None  # typing
+        #assert self._slot is not None  # typing
+        #assert self.spider is not None  # typing
+        if self._slot is None:
+            raise RuntimeError("Engine slot not assigned")
+        if self.spider is None:
+            raise RuntimeError("Spider not opened")
+
 
         request = self._slot.scheduler.next_request()
         if request is None:
@@ -393,6 +398,7 @@ class ExecutionEngine:
         d.addErrback(
             lambda f: logger.info(
                 "Error while handling downloader output",
+
                 exc_info=failure_to_exc_info(f),
                 extra={"spider": self.spider},
             )
@@ -438,8 +444,19 @@ class ExecutionEngine:
             assert self.spider is not None
             logger.error(
                 "Error while enqueuing scrape",
+                {"request": request},
                 exc_info=True,
                 extra={"spider": self.spider},
+            )
+            # 统计丢弃的请求
+            if self.crawler.stats:
+                self.crawler.stats.inc_value("scheduler/dequeued/dropped")
+            # 发送请求丢弃信号
+            self.signals.send_catch_log(
+                signal=signals.request_dropped,
+                request=request,
+                spider=self.spider,
+                reason="enqueue_scrape_failed",
             )
 
     # 判断爬虫是否空闲：没有正在处理的请求、下载器不忙、start 迭代已空、调度器没有待处理请求
