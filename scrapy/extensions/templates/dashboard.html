@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scrapy 爬虫监控面板</title>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', Arial, sans-serif; background: #f0f2f5; color: #333; }
+        .header { background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); color: white; padding: 20px 30px; }
+        .header h1 { font-size: 24px; font-weight: 600; }
+        .header p { font-size: 14px; opacity: 0.9; margin-top: 5px; }
+        .container { max-width: 1200px; margin: 20px auto; padding: 0 20px; }
+        .card { background: white; border-radius: 8px; box-shadow: 0 2px 8px rgba(0,0,0,0.1); margin-bottom: 20px; padding: 20px; }
+        .card h2 { font-size: 18px; margin-bottom: 15px; color: #444; border-bottom: 2px solid #667eea; padding-bottom: 8px; }
+        table { width: 100%; border-collapse: collapse; }
+        th, td { padding: 12px; text-align: left; border-bottom: 1px solid #eee; }
+        th { background: #f7f8fa; font-weight: 600; color: #555; }
+        .status-running { color: #52c41a; font-weight: bold; }
+        .status-finished { color: #999; }
+        .status-paused { color: #faad14; font-weight: bold; }
+        .controls { display: flex; gap: 10px; margin-top: 15px; }
+        .btn { padding: 8px 20px; border: none; border-radius: 4px; cursor: pointer; font-size: 14px; transition: all 0.3s; }
+        .btn-pause { background: #faad14; color: white; }
+        .btn-pause:hover { background: #e8a010; }
+        .btn-resume { background: #52c41a; color: white; }
+        .btn-resume:hover { background: #45a815; }
+        .btn-stop { background: #ff4d4f; color: white; }
+        .btn-stop:hover { background: #e04040; }
+        .btn:disabled { background: #ccc; cursor: not-allowed; }
+        .chart-container { position: relative; height: 300px; }
+        .footer { text-align: center; padding: 20px; color: #999; font-size: 12px; }
+        .refresh-info { font-size: 12px; color: #999; margin-top: 10px; }
+    </style>
+</head>
+<body>
+<div class="header">
+    <h1>🕷️ Scrapy 爬虫实时监控面板</h1>
+    <p>Monitor your spiders in real-time</p>
+</div>
+
+<div class="container">
+    <!-- 实时状态表格 -->
+    <div class="card">
+        <h2>📊 实时运行状态</h2>
+        <table id="stats-table">
+            <thead>
+            <tr>
+                <th>爬虫名称</th>
+                <th>状态</th>
+                <th>已抓取 Item</th>
+                <th>请求数</th>
+                <th>响应数</th>
+                <th>错误数</th>
+                <th>开始时间</th>
+            </tr>
+            </thead>
+            <tbody id="stats-body">
+            <tr><td colspan="7" style="text-align:center;color:#999;">暂无运行中的爬虫</td></tr>
+            </tbody>
+        </table>
+        <div class="controls">
+            <button class="btn btn-pause" onclick="controlSpider('pause')">⏸️ 暂停</button>
+            <button class="btn btn-resume" onclick="controlSpider('resume')">▶️ 恢复</button>
+            <button class="btn btn-stop" onclick="controlSpider('stop')">⏹️ 停止</button>
+        </div>
+        <div class="refresh-info">页面每 5 秒自动刷新 | 上次更新：<span id="last-update">--</span></div>
+    </div>
+
+    <!-- 历史趋势图表 -->
+    <div class="card">
+        <h2>📈 Item 抓取趋势</h2>
+        <div class="chart-container">
+            <canvas id="trend-chart"></canvas>
+        </div>
+    </div>
+</div>
+
+<div class="footer">
+    Scrapy Monitor Dashboard | Powered by Flask & Chart.js
+</div>
+
+<script>
+    let chart = null;
+
+    // 页面加载时获取数据
+    function fetchStats() {
+        fetch('/api/stats')
+            .then(res => res.json())
+            .then(result => {
+                if (result.success) {
+                    updateStatsTable(result.data);
+                }
+                document.getElementById('last-update').textContent =
+                    new Date(result.timestamp).toLocaleTimeString('zh-CN');
+            })
+            .catch(err => console.error('Failed to fetch stats:', err));
+    }
+
+    function fetchHistory() {
+        fetch('/api/history')
+            .then(res => res.json())
+            .then(result => {
+                if (result.success) {
+                    updateChart(result.data);
+                }
+            })
+            .catch(err => console.error('Failed to fetch history:', err));
+    }
+
+    function updateStatsTable(stats) {
+        const tbody = document.getElementById('stats-body');
+        if (Object.keys(stats).length === 0) {
+            tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:#999;">暂无运行中的爬虫</td></tr>';
+            return;
+        }
+
+        tbody.innerHTML = Object.entries(stats).map(([name, data]) => `
+                <tr>
+                    <td><strong>${name}</strong></td>
+                    <td><span class="status-${data.status}">${data.status}</span></td>
+                    <td>${data.item_scraped_count || 0}</td>
+                    <td>${data.request_count || 0}</td>
+                    <td>${data.response_count || 0}</td>
+                    <td style="color: ${(data.error_count || 0) > 0 ? '#ff4d4f' : '#52c41a'}">${data.error_count || 0}</td>
+                    <td>${data.start_time ? new Date(data.start_time).toLocaleString('zh-CN') : '--'}</td>
+                </tr>
+            `).join('');
+    }
+
+    function updateChart(history) {
+        const ctx = document.getElementById('trend-chart').getContext('2d');
+        const datasets = [];
+        const colors = ['#667eea', '#52c41a', '#faad14', '#ff4d4f', '#722ed1'];
+        let colorIndex = 0;
+
+        for (const [spiderName, records] of Object.entries(history)) {
+            if (records.length === 0) continue;
+            datasets.push({
+                label: spiderName,
+                data: records.map((r, i) => ({
+                    x: i + 1,             // 横坐标从 1 开始
+                    y: r.item_scraped_count || 0
+                })),
+                borderColor: colors[colorIndex % colors.length],
+                backgroundColor: colors[colorIndex % colors.length] + '20',
+                tension: 0.3,
+                fill: false,
+            });
+            colorIndex++;
+        }
+
+        if (chart) chart.destroy();
+
+        chart = new Chart(ctx, {
+            type: 'line',
+            data: { datasets },
+            options: {
+                responsive: true,
+                maintainAspectRatio: false,
+                scales: {
+                    x: {
+                        type: 'linear',          // 关键：将 x 轴设为数值轴
+                        title: { display: true, text: '运行次数' },
+                        ticks: { stepSize: 1 }   // 步长为 1，只显示整数
+                    },
+                    y: {
+                        title: { display: true, text: 'Item 数量' },
+                        beginAtZero: true
+                    }
+                },
+                plugins: {
+                    legend: { position: 'bottom' }
+                }
+            }
+        });
+    }
+
+    function controlSpider(action) {
+        fetch(`/api/spider/${action}`, { method: 'POST' })
+            .then(res => res.json())
+            .then(result => {
+                alert(result.message);
+                fetchStats();
+            })
+            .catch(err => alert('操作失败: ' + err));
+    }
+
+    // 初始化
+    fetchStats();
+    fetchHistory();
+
+    // 每 5 秒刷新
+    setInterval(() => {
+        fetchStats();
+        //fetchHistory();
+    }, 5000);
+</script>
+</body>
+</html>
